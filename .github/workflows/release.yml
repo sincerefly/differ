@@ -71,7 +71,8 @@ jobs:
           persist-credentials: false
       - name: Build and package
         run: |
-          rustup toolchain install --no-self-update --target "$RUST_TARGET"
+          rustup toolchain install --no-self-update
+          rustup target add "$RUST_TARGET"
           cargo build --locked --release --target "$RUST_TARGET" --bin differ
           mkdir package
           cp "target/$RUST_TARGET/release/differ" LICENSE package/
