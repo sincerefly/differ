@@ -2,71 +2,34 @@
 
 ![differ](./differ.jpg)
 
-A fast Rust tool to compare two directories and generate incremental update packages (*package.zip* + *info.json*).
-
+Differ compares two directories and packages additions and changes as `package.zip` and `info.json`. It does not encode deletions. Identical inputs produce no package.
 
 ## Usage
 
-Clone
-
-```bash
-git clone https://github.com/sincerefly/differ.git
+```sh
+cargo run -- test01 test02
+cargo run -- test01 test02 --hash md5
 ```
 
-### Basic Usage (Default XXHash64)
+| Option | Default | Description |
+| --- | --- | --- |
+| `--hash <md5\|xxhash>` | `xxhash` | Archive and file comparison hash |
+| `--output-dir <dir>` | `__package` | Temporary staging directory; must not already exist |
+| `--output-zip <file>` | `package.zip` | Archive path |
+| `--info-file <file>` | `info.json` | Metadata path |
 
-```bash
-cd differ && cargo run test01 test02
+Archive and metadata paths must be distinct and outside the staging directory. ZIP entries use relative paths and include newly added empty directories. Symbolic links and other non-regular entries inside input directories are not supported.
+
+`info.json` contains the archive's `hash`, `hash_algorithm` (`xxhash64` or `md5`), and byte `size`.
+
+## Development and releases
+
+```sh
+cargo fmt --all --check
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo test --locked --all-targets --all-features
 ```
 
-### Using MD5 for Compatibility
+To publish a release, increase `[package].version` in `Cargo.toml`, run `cargo update --workspace` to refresh `Cargo.lock`, and commit both files. After the version bump lands on the default branch and CI passes, Actions publishes the matching `vMAJOR.MINOR.PATCH` GitHub Release with Linux and macOS binaries for x86_64 and arm64, plus `SHA256SUMS`.
 
-```bash
-cargo run test01 test02 -- --hash md5
-```
-
-
-### Command Line Options
-
-```
-Usage: differ <dirx> <diry> [--hash <md5|xxhash>]
-
-Arguments:
-  <dirx>              Base directory (old version)
-  <diry>              Target directory (new version)
-  --hash <algorithm>  Hash algorithm: md5 or xxhash (default: xxhash)
-```
-
-Output
-
-```
-...
-
-> Diff Info
-
- + 0b279002a376ce0f index.js
- + acfa5c659f8b720e md/4.md
- + dcd978ae7fce575c images/1358088901064.jpg
-
-> Collect
-
-   copy __package/index.js
-   copy __package/md/4.md
-   copy __package/images/1358088901064.jpg
-
-> Create Package
-
- adding __package/images/1358088901064.jpg as images/1358088901064.jpg
- adding __package/md/4.md as md/4.md
- adding __package/index.js as index.js
-   done __package written to package.zip
-
-time spend: 16.185ms
-Success!
-```
-
-Generated `info.json` with XXHash64:
-```json
-{"hash":"73e2f0450fce4573","hash_algorithm":"xxhash64","size":183235}
-```
-
+For a manual release, dispatch the workflow from the default branch with the version in that branch's `Cargo.toml`, for example `gh workflow run release.yml --ref master -f version=v0.2.1`. A matching tag on a commit in the default branch's history can also trigger a release. Existing releases are never overwritten.

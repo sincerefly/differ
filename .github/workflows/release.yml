@@ -1,0 +1,101 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version (vMAJOR.MINOR.PATCH)
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+  RELEASE_VERSION: ${{ github.ref_type == 'tag' && github.event_name == 'push' && github.ref_name || inputs.version }}
+
+concurrency:
+  group: release-${{ github.ref_type == 'tag' && github.event_name == 'push' && github.ref_name || inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.validate.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Validate release target
+        id: validate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/release.py prepare
+      - uses: ./.github/actions/check
+
+  build:
+    needs: validate
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+          - runner: macos-15-intel
+            platform: macos-x86_64
+          - runner: macos-15
+            platform: macos-arm64
+    runs-on: ${{ matrix.runner }}
+    env:
+      ASSET: differ-${{ matrix.platform }}.tar.gz
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.validate.outputs.commit }}
+          persist-credentials: false
+      - name: Build and package
+        run: |
+          rustup toolchain install --no-self-update
+          cargo build --locked --release --bin differ
+          mkdir package
+          cp target/release/differ LICENSE package/
+          tar -czf "$ASSET" -C package differ LICENSE
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ASSET }}
+          path: ${{ env.ASSET }}
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: [validate, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.validate.outputs.commit }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: differ-*.tar.gz
+          merge-multiple: true
+          path: dist
+      - name: Publish release with checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets=(differ-{linux,macos}-{arm64,x86_64}.tar.gz)
+          (cd dist && sha256sum -- "${assets[@]}" > SHA256SUMS)
+          python3 .github/scripts/release.py publish "${assets[@]/#/dist/}" dist/SHA256SUMS

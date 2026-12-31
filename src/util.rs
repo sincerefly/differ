@@ -1,4 +1,7 @@
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+
+use crate::error::{DifferError, Result};
 
 /// Normalize a directory path by trimming trailing separators.
 pub fn normalize_dir_path(path: &str) -> PathBuf {
@@ -10,18 +13,32 @@ pub fn normalize_dir_path(path: &str) -> PathBuf {
     }
 }
 
-pub fn validate_directory(path: &Path) -> crate::error::Result<()> {
-    if !path.exists() {
-        return Err(crate::error::DifferError::NotFound(
-            path.display().to_string(),
-        ));
+pub fn validate_directory(path: &Path) -> Result<()> {
+    match path.metadata() {
+        Ok(metadata) if metadata.is_dir() => Ok(()),
+        Ok(_) => Err(DifferError::NotDirectory(path.display().to_string())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(DifferError::NotFound(path.display().to_string()))
+        }
+        Err(error) => Err(error.into()),
     }
-    if !path.is_dir() {
-        return Err(crate::error::DifferError::NotDirectory(
-            path.display().to_string(),
-        ));
+}
+
+pub(crate) fn relative_path<'a>(path: &'a Path, base: &Path) -> Result<Cow<'a, str>> {
+    let relative = path
+        .strip_prefix(base)
+        .map_err(|_| DifferError::StripPrefix {
+            base: base.display().to_string(),
+            path: path.display().to_string(),
+        })?;
+    let relative = relative
+        .to_str()
+        .ok_or_else(|| DifferError::InvalidPath(path.display().to_string()))?;
+    if cfg!(windows) && relative.contains('\\') {
+        Ok(Cow::Owned(relative.replace('\\', "/")))
+    } else {
+        Ok(Cow::Borrowed(relative))
     }
-    Ok(())
 }
 
 pub fn path_to_string(path: &Path) -> crate::error::Result<String> {

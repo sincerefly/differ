@@ -1,14 +1,15 @@
 use std::fs::File;
-use std::io::{Read, Seek, Write};
+use std::io::{self, Seek, Write};
 use std::path::Path;
 
 use walkdir::DirEntry;
 use zip::write::SimpleFileOptions;
 
-use crate::error::Result;
+use crate::error::{DifferError, Result};
+use crate::util::relative_path;
 
 pub fn zip_dir<T>(
-    it: &mut dyn Iterator<Item = DirEntry>,
+    entries: impl IntoIterator<Item = std::result::Result<DirEntry, walkdir::Error>>,
     prefix: &Path,
     writer: T,
     method: zip::CompressionMethod,
@@ -21,24 +22,27 @@ where
         .compression_method(method)
         .unix_permissions(0o755);
 
-    let mut buffer = Vec::new();
-    for entry in it {
+    let mut entries = entries.into_iter().peekable();
+    while let Some(entry) = entries.next() {
+        let entry = entry?;
         let path = entry.path();
-        let name = path
-            .strip_prefix(prefix)
-            .map_err(|_| crate::error::DifferError::StripPrefix {
-                base: prefix.display().to_string(),
-                path: path.display().to_string(),
-            })?
-            .to_str()
-            .ok_or_else(|| crate::error::DifferError::InvalidPath(path.display().to_string()))?;
-
-        if path.is_file() {
-            zip.start_file(name, options)?;
+        let name = relative_path(path, prefix)?;
+        let kind = entry.file_type();
+        if kind.is_file() {
             let mut file = File::open(path)?;
-            file.read_to_end(&mut buffer)?;
-            zip.write_all(&buffer)?;
-            buffer.clear();
+            let options = options.large_file(file.metadata()?.len() >= u64::from(u32::MAX));
+            zip.start_file(name, options)?;
+            io::copy(&mut file, &mut zip)?;
+        } else if kind.is_dir() {
+            let has_children = entries
+                .peek()
+                .and_then(|entry| entry.as_ref().ok())
+                .is_some_and(|next| next.depth() > entry.depth());
+            if !name.is_empty() && !has_children {
+                zip.add_directory(name, options)?;
+            }
+        } else {
+            return Err(DifferError::UnsupportedFileType(path.display().to_string()));
         }
     }
     zip.finish()?;

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use walkdir::WalkDir;
@@ -9,8 +9,9 @@ use crate::util;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectoryInfo {
-    pub file_dict: HashMap<String, String>,
-    pub dir_list: Vec<String>,
+    /// File hashes keyed by relative path.
+    pub files: HashMap<String, String>,
+    pub directories: HashSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,77 +23,56 @@ pub struct ScanEntry {
 }
 
 pub fn scan_directory(base_dir: &Path, algorithm: HashAlgorithm) -> Result<DirectoryInfo> {
-    util::validate_directory(base_dir)?;
+    let mut files = HashMap::new();
+    let mut directories = HashSet::new();
 
-    let base_dir_str = util::path_to_string(base_dir)?;
-    let mut file_dict = HashMap::new();
-    let mut dir_list = Vec::new();
-
-    for entry in WalkDir::new(base_dir) {
-        let entry = entry?;
-        let entry_path = entry.path();
-        let full_path = util::path_to_string(entry_path)?;
-        let inner_path = Path::new(&full_path)
-            .strip_prefix(base_dir)
-            .map_err(|_| DifferError::StripPrefix {
-                base: base_dir_str.clone(),
-                path: full_path.clone(),
-            })?
-            .to_string_lossy()
-            .into_owned();
-
-        if entry_path.is_dir() {
-            dir_list.push(inner_path);
+    visit_entries(base_dir, algorithm, |_, path, hash| {
+        if let Some(hash) = hash {
+            files.insert(path, hash);
         } else {
-            let hash_str = hash::compute_file_hash(entry_path, &inner_path, algorithm)?;
-            file_dict.insert(hash_str, inner_path);
+            directories.insert(path);
         }
-    }
+        Ok(())
+    })?;
 
-    Ok(DirectoryInfo {
-        file_dict,
-        dir_list,
-    })
+    Ok(DirectoryInfo { files, directories })
 }
 
 pub fn scan_directory_entries(base_dir: &Path, algorithm: HashAlgorithm) -> Result<Vec<ScanEntry>> {
-    util::validate_directory(base_dir)?;
-
-    let base_dir_str = util::path_to_string(base_dir)?;
     let mut entries = Vec::new();
-
-    for entry in WalkDir::new(base_dir) {
-        let entry = entry?;
-        let entry_path = entry.path();
-        let full_path = util::path_to_string(entry_path)?;
-        let inner_path = Path::new(&full_path)
-            .strip_prefix(base_dir)
-            .map_err(|_| DifferError::StripPrefix {
-                base: base_dir_str.clone(),
-                path: full_path.clone(),
-            })?
-            .to_string_lossy()
-            .into_owned();
-
-        if entry_path.is_dir() {
-            entries.push(ScanEntry {
-                full_path,
-                inner_path,
-                is_dir: true,
-                hash: None,
-            });
-        } else {
-            let hash_str = hash::compute_file_hash(entry_path, &inner_path, algorithm)?;
-            entries.push(ScanEntry {
-                full_path,
-                inner_path,
-                is_dir: false,
-                hash: Some(hash_str),
-            });
-        }
-    }
-
+    visit_entries(base_dir, algorithm, |full_path, inner_path, hash| {
+        entries.push(ScanEntry {
+            full_path: util::path_to_string(full_path)?,
+            inner_path,
+            is_dir: hash.is_none(),
+            hash,
+        });
+        Ok(())
+    })?;
     Ok(entries)
+}
+
+fn visit_entries(
+    base: &Path,
+    algorithm: HashAlgorithm,
+    mut visit: impl FnMut(&Path, String, Option<String>) -> Result<()>,
+) -> Result<()> {
+    util::validate_directory(base)?;
+    for entry in WalkDir::new(base) {
+        let entry = entry?;
+        let path = entry.path();
+        let relative = util::relative_path(path, base)?;
+        let kind = entry.file_type();
+        let hash = if kind.is_file() {
+            Some(hash::compute_file_hash(path, &relative, algorithm)?)
+        } else if kind.is_dir() {
+            None
+        } else {
+            return Err(DifferError::UnsupportedFileType(path.display().to_string()));
+        };
+        visit(path, relative.into_owned(), hash)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -110,10 +90,22 @@ mod tests {
 
         let info = scan_directory(dir.path(), HashAlgorithm::XxHash64).unwrap();
 
-        assert!(info.dir_list.contains(&String::new()));
-        assert!(info.dir_list.contains(&"md".to_string()));
-        assert_eq!(info.file_dict.len(), 2);
-        assert!(info.file_dict.values().any(|path| path == "index.js"));
-        assert!(info.file_dict.values().any(|path| path == "md/1.md"));
+        assert!(info.directories.contains("md"));
+        assert_eq!(info.files.len(), 2);
+        assert_eq!(
+            info.files["md/1.md"],
+            hash::compute_content_hash(b"# title", "md/1.md", HashAlgorithm::XxHash64)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_rejects_symlink_entries() {
+        let dir = tempdir().unwrap();
+        std::os::unix::fs::symlink("missing", dir.path().join("link")).unwrap();
+        assert!(matches!(
+            scan_directory(dir.path(), HashAlgorithm::XxHash64),
+            Err(DifferError::UnsupportedFileType(_))
+        ));
     }
 }

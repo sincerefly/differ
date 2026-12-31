@@ -11,6 +11,15 @@ pub enum DifferError {
     #[error("invalid path encoding: {0}")]
     InvalidPath(String),
 
+    #[error("unsupported file type: {0}")]
+    UnsupportedFileType(String),
+
+    #[error("staging directory already exists: {0}")]
+    StagingExists(String),
+
+    #[error("package and metadata must be distinct files outside the staging directory")]
+    InvalidOutputPaths,
+
     #[error("failed to strip prefix {base} from {path}")]
     StripPrefix { base: String, path: String },
 
