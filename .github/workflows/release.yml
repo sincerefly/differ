@@ -49,15 +49,21 @@ jobs:
         include:
           - runner: ubuntu-24.04
             platform: linux-x86_64
+            target: x86_64-unknown-linux-gnu
           - runner: ubuntu-24.04-arm
             platform: linux-arm64
+            target: aarch64-unknown-linux-gnu
           - runner: macos-15-intel
             platform: macos-x86_64
-          - runner: macos-15
+            target: x86_64-apple-darwin
+          # Cross-compile with the macOS SDK without waiting for an arm64 runner.
+          - runner: macos-15-intel
             platform: macos-arm64
+            target: aarch64-apple-darwin
     runs-on: ${{ matrix.runner }}
     env:
       ASSET: differ-${{ matrix.platform }}.tar.gz
+      RUST_TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -65,10 +71,10 @@ jobs:
           persist-credentials: false
       - name: Build and package
         run: |
-          rustup toolchain install --no-self-update
-          cargo build --locked --release --bin differ
+          rustup toolchain install --no-self-update --target "$RUST_TARGET"
+          cargo build --locked --release --target "$RUST_TARGET" --bin differ
           mkdir package
-          cp target/release/differ LICENSE package/
+          cp "target/$RUST_TARGET/release/differ" LICENSE package/
           tar -czf "$ASSET" -C package differ LICENSE
       - uses: actions/upload-artifact@v7
         with:
